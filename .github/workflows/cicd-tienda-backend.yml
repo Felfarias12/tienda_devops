@@ -431,6 +431,7 @@ jobs:
           kubectl -n "$NAMESPACE" get pods,svc,hpa -o wide || true
           kubectl -n "$NAMESPACE" describe pods | tail -n 80 || true
           kubectl -n "$NAMESPACE" logs deployment/backend --tail=50 || true
+          kubectl -n "$NAMESPACE" describe svc backend | tail -n 25 || true
 
       - name: Resumen de trazabilidad (EKS)
         if: always()
