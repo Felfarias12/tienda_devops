@@ -1,0 +1,117 @@
+# Backend de la tienda en el clúster Cluster_perrito.
+# - Disponibilidad: 2 réplicas, readinessProbe y livenessProbe sobre /api/health.
+# - Balanceo de carga: Service tipo LoadBalancer (crea un balanceador de AWS).
+# - Escalabilidad: HorizontalPodAutoscaler entre 2 y 4 réplicas según el uso de CPU.
+# ${BACKEND_IMAGE} lo reemplaza el pipeline (envsubst) con la imagen del commit.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend
+  namespace: tienda
+  labels:
+    app: backend
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: backend
+  template:
+    metadata:
+      labels:
+        app: backend
+    spec:
+      # Equivale al depends_on con service_healthy de Docker Compose
+      initContainers:
+        - name: esperar-mysql
+          image: busybox:1.36
+          command:
+            - sh
+            - -c
+            - until nc -z mysql 3306; do echo 'esperando a mysql...'; sleep 3; done
+      containers:
+        - name: backend
+          image: ${BACKEND_IMAGE}
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 3001
+          env:
+            - name: DB_HOST
+              value: mysql
+            - name: DB_USER
+              value: root
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: tienda-db
+                  key: DB_PASSWORD
+            - name: DB_NAME
+              value: tienda_perritos
+            - name: DB_PORT
+              value: "3306"
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 3001
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 3001
+            initialDelaySeconds: 20
+            periodSeconds: 15
+            timeoutSeconds: 3
+            failureThreshold: 3
+          # requests.cpu es obligatorio: el autoescalado mide el uso respecto a este valor
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend
+  namespace: tienda
+  labels:
+    app: backend
+  annotations:
+    # Listener HTTP: así el balanceador publica las métricas HTTPCode_Backend_5XX
+    service.beta.kubernetes.io/aws-load-balancer-backend-protocol: http
+spec:
+  type: LoadBalancer
+  selector:
+    app: backend
+  ports:
+    - name: http
+      port: 3001
+      targetPort: 3001
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: backend
+  namespace: tienda
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: backend
+  minReplicas: 2
+  maxReplicas: 4
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 60

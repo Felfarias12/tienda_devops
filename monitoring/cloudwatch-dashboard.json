@@ -21,57 +21,58 @@
     {
       "type": "metric", "x": 16, "y": 0, "width": 8, "height": 6,
       "properties": {
-        "title": "Disponibilidad (1 = arriba)",
+        "title": "Disponibilidad: pods en ejecución por servicio",
         "region": "us-east-1",
+        "view": "timeSeries",
         "metrics": [
-          ["Tienda/App", "Availability", "Service", "backend"],
-          ["...", "frontend"]
+          [ { "expression": "SEARCH('{ContainerInsights,ClusterName,Namespace,Service} MetricName=\"service_number_of_running_pods\" ClusterName=\"Cluster_perrito\" Namespace=\"tienda\"', 'Minimum', 60)", "id": "e1" } ]
         ],
-        "stat": "Minimum", "period": 60
+        "period": 60
       }
     },
     {
       "type": "metric", "x": 0, "y": 6, "width": 12, "height": 6,
       "properties": {
-        "title": "CPU por contenedor (%)",
+        "title": "CPU por servicio (%)",
         "region": "us-east-1",
+        "view": "timeSeries",
         "metrics": [
-          ["Tienda/App", "ContainerCPU", "Service", "tienda-backend"],
-          ["...", "tienda-db"],
-          ["...", "frontend"]
+          [ { "expression": "SEARCH('{ContainerInsights,ClusterName,Namespace,Service} MetricName=\"pod_cpu_utilization\" ClusterName=\"Cluster_perrito\" Namespace=\"tienda\"', 'Average', 60)", "id": "e2" } ]
         ],
-        "stat": "Average", "period": 60
+        "period": 60
       }
     },
     {
       "type": "metric", "x": 12, "y": 6, "width": 12, "height": 6,
       "properties": {
-        "title": "Memoria por contenedor (%)",
+        "title": "Memoria por servicio (%)",
         "region": "us-east-1",
+        "view": "timeSeries",
         "metrics": [
-          ["Tienda/App", "ContainerMemory", "Service", "tienda-backend"],
-          ["...", "tienda-db"],
-          ["...", "frontend"]
+          [ { "expression": "SEARCH('{ContainerInsights,ClusterName,Namespace,Service} MetricName=\"pod_memory_utilization\" ClusterName=\"Cluster_perrito\" Namespace=\"tienda\"', 'Average', 60)", "id": "e3" } ]
         ],
-        "stat": "Average", "period": 60
+        "period": 60
       }
     },
     {
       "type": "metric", "x": 0, "y": 12, "width": 12, "height": 6,
       "properties": {
-        "title": "Errores del backend",
+        "title": "Errores 5XX del backend (balanceador)",
         "region": "us-east-1",
-        "metrics": [["Tienda/App", "ErroresBackend"]],
-        "stat": "Sum", "period": 300
+        "view": "timeSeries",
+        "metrics": [
+          [ { "expression": "SEARCH('{AWS/ELB,LoadBalancerName} MetricName=\"HTTPCode_Backend_5XX\"', 'Sum', 300)", "id": "e4" } ]
+        ],
+        "period": 300
       }
     },
     {
       "type": "log", "x": 12, "y": 12, "width": 12, "height": 6,
       "properties": {
-        "title": "Últimos errores (logs)",
+        "title": "Últimos errores del backend (logs)",
         "region": "us-east-1",
         "view": "table",
-        "query": "SOURCE '/tienda/backend' | fields @timestamp, @message | filter level >= 50 or res.statusCode >= 500 | sort @timestamp desc | limit 20"
+        "query": "SOURCE '/aws/containerinsights/Cluster_perrito/application' | fields @timestamp, kubernetes.pod_name as pod, log | filter kubernetes.container_name = 'backend' | filter @message like /level.{1,3}:50[,}]/ | sort @timestamp desc | limit 20"
       }
     }
   ]

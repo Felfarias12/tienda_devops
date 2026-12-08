@@ -6,6 +6,7 @@ on:
     paths:
       - 'backend/**'
       - 'db/**'
+      - 'k8s/**'
       - 'monitoring/**'
       - 'docker-compose.yml'
       - '.github/workflows/cicd-tienda-backend.yml'
@@ -14,6 +15,7 @@ on:
     paths:
       - 'backend/**'
       - 'db/**'
+      - 'k8s/**'
       - 'monitoring/**'
       - 'docker-compose.yml'
       - '.github/workflows/cicd-tienda-backend.yml'
@@ -33,7 +35,7 @@ env:
 
 jobs:
   # ---------------------------------------------------------------
-  # 1. Pruebas unitarias + cobertura (IE3, IE5)
+  # 1. Pruebas unitarias + cobertura (IE7, IE12)
   #    Entrega el % de cobertura al dashboard y falla bajo el umbral de jest.
   # ---------------------------------------------------------------
   test:
@@ -77,7 +79,7 @@ jobs:
           if-no-files-found: ignore
 
   # ---------------------------------------------------------------
-  # 2. Seguridad de dependencias (IE5, IE6). Si falla, se bloquea el pipeline
+  # 2. Seguridad de dependencias (IE8, IE9). Si falla, se bloquea el pipeline
   # ---------------------------------------------------------------
   security:
     name: Snyk y npm audit
@@ -121,7 +123,7 @@ jobs:
           if-no-files-found: ignore
 
   # ---------------------------------------------------------------
-  # 3. Calidad de código con SonarCloud (IE5, IE6)
+  # 3. Calidad de código con SonarCloud (IE8, IE9)
   #    Usa la cobertura del job "test". Si el quality gate falla, bloquea.
   # ---------------------------------------------------------------
   sonar:
@@ -157,7 +159,7 @@ jobs:
             -Dsonar.qualitygate.timeout=300
 
   # ---------------------------------------------------------------
-  # 4. Construcción y publicación de la imagen Docker (IE2, IE6)
+  # 4. Construcción y publicación de la imagen Docker (IE6, IE9)
   #    Solo corre si test, security y sonar pasan: así se detiene el pipeline.
   # ---------------------------------------------------------------
   build:
@@ -203,7 +205,8 @@ jobs:
           cache-to: type=gha,mode=max
 
   # ---------------------------------------------------------------
-  # 5. Despliegue simulado en el runner + smoke test (IE2)
+  # 5. Despliegue simulado en el runner + smoke test (IE13)
+  #    Hace de pruebas de aceptación: si falla, no se despliega en EKS.
   # ---------------------------------------------------------------
   deploy:
     name: Despliegue simulado
@@ -290,22 +293,27 @@ jobs:
         run: docker compose -f docker-compose.yml -f docker-compose.deploy.yml down -v
 
   # ---------------------------------------------------------------
-  # 6. Despliegue en AWS Academy (EC2 por SSH) con monitoreo en CloudWatch
-  #    (IE1, IE2, IE3). Solo en main, después del despliegue simulado.
-  #    Necesita "test" en needs para leer el % de cobertura.
+  # 6. Despliegue en Kubernetes (EKS "Cluster_perrito") (IE9, IE10, IE12, IE13)
+  #    Solo en main, después del despliegue simulado.
+  #    - environment "production": se pueden exigir aprobaciones antes de desplegar (IE13).
+  #    - Necesita "test" en needs para leer el % de cobertura.
+  #    - Los secrets AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY y AWS_SESSION_TOKEN
+  #      son las credenciales del Learner Lab: cambian en cada sesión del lab.
   # ---------------------------------------------------------------
-  deploy-aws:
-    name: Despliegue en AWS Academy
+  deploy-eks:
+    name: Despliegue en EKS
     runs-on: ubuntu-latest
     environment: production
     needs: [deploy, test]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     permissions:
       contents: read
-      packages: read
     env:
-      EC2_HOST: ${{ secrets.EC2_HOST }}
-      EC2_USER: ${{ secrets.EC2_USER }}
+      AWS_REGION: us-east-1
+      CLUSTER_NAME: Cluster_perrito
+      NAMESPACE: tienda
+      # Etiqueta de la imagen del frontend que publica su propio workflow
+      FRONTEND_TAG: latest
     steps:
       # Hora de inicio para medir la duración del despliegue
       - name: Marcar inicio
@@ -314,126 +322,126 @@ jobs:
       - name: Checkout del código
         uses: actions/checkout@v4
 
-      - name: Configurar acceso SSH
-        env:
-          SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
-        run: |
-          mkdir -p ~/.ssh
-          printf '%s\n' "$SSH_KEY" > ~/.ssh/ec2_key
-          chmod 600 ~/.ssh/ec2_key
-          ssh-keyscan -H "$EC2_HOST" >> ~/.ssh/known_hosts
+      - name: Configurar credenciales de AWS (Learner Lab)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
 
-      # Misma imagen del commit que el despliegue simulado, más el envío de logs a CloudWatch
-      - name: Preparar override con la imagen del commit y logs a CloudWatch
+      # Si aquí falla con "Unauthorized", falta el access entry de este rol en el clúster
+      - name: Conectar kubectl al clúster
         run: |
-          IMAGE_LC="$(echo "${IMAGE_NAME}" | tr '[:upper:]' '[:lower:]')"
-          cat > docker-compose.aws.yml <<EOF
-          services:
-            backend:
-              image: ${IMAGE_LC}:${GITHUB_SHA}
-              pull_policy: always
-              restart: unless-stopped
-              logging:
-                driver: awslogs
-                options:
-                  awslogs-region: us-east-1
-                  awslogs-create-group: "true"
-                  awslogs-group: /tienda/backend
-            db:
-              logging:
-                driver: awslogs
-                options:
-                  awslogs-region: us-east-1
-                  awslogs-create-group: "true"
-                  awslogs-group: /tienda/db
-            frontend:
-              logging:
-                driver: awslogs
-                options:
-                  awslogs-region: us-east-1
-                  awslogs-create-group: "true"
-                  awslogs-group: /tienda/frontend
-          EOF
-          echo "Imagen a desplegar en AWS: ${IMAGE_LC}:${GITHUB_SHA}"
+          aws eks update-kubeconfig --name "$CLUSTER_NAME" --region "$AWS_REGION"
+          kubectl get nodes
 
-      - name: Copiar archivos de despliegue a la EC2
+      # Mismas imágenes del commit que ya pasaron pruebas, análisis y despliegue simulado
+      - name: Definir imágenes a desplegar
         run: |
-          ssh -i ~/.ssh/ec2_key "$EC2_USER@$EC2_HOST" "mkdir -p ~/tienda"
-          scp -i ~/.ssh/ec2_key docker-compose.yml docker-compose.aws.yml "$EC2_USER@$EC2_HOST:~/tienda/"
-          scp -r -i ~/.ssh/ec2_key db "$EC2_USER@$EC2_HOST:~/tienda/"
-          scp -r -i ~/.ssh/ec2_key monitoring "$EC2_USER@$EC2_HOST:~/tienda/"
+          REPO_LC="$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          echo "BACKEND_IMAGE=ghcr.io/${REPO_LC}-backend:${GITHUB_SHA}" >> "$GITHUB_ENV"
+          echo "FRONTEND_IMAGE=ghcr.io/${REPO_LC}-frontend:${FRONTEND_TAG}" >> "$GITHUB_ENV"
 
-      # La contraseña viaja por stdin: no queda en los logs ni en el repositorio
-      - name: Crear .env con la contraseña de la base de datos
+      # La contraseña no queda en el repositorio: se crea como Secret desde el secret de GitHub
+      - name: Crear namespace, secret y datos iniciales de la base
         env:
           DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
         run: |
           test -n "$DB_PASSWORD" || { echo "Falta el secret DB_PASSWORD"; exit 1; }
-          printf 'DB_PASSWORD=%s\n' "$DB_PASSWORD" \
-            | ssh -i ~/.ssh/ec2_key "$EC2_USER@$EC2_HOST" "umask 077 && cat > ~/tienda/.env"
+          kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
+          kubectl -n "$NAMESPACE" create secret generic tienda-db \
+            --from-literal=DB_PASSWORD="$DB_PASSWORD" --dry-run=client -o yaml | kubectl apply -f -
+          kubectl -n "$NAMESPACE" create configmap mysql-init \
+            --from-file=init.sql=db/init.sql --dry-run=client -o yaml | kubectl apply -f -
 
-      - name: Desplegar en la EC2
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_USER: ${{ github.actor }}
+      - name: Aplicar manifiestos de Kubernetes
         run: |
-          echo "$GH_TOKEN" | ssh -i ~/.ssh/ec2_key "$EC2_USER@$EC2_HOST" \
-            "docker login ghcr.io -u '$GH_USER' --password-stdin"
-          ssh -i ~/.ssh/ec2_key "$EC2_USER@$EC2_HOST" bash -s <<'REMOTE'
-          set -e
-          cd ~/tienda
-          F="-f docker-compose.yml -f docker-compose.aws.yml"
-          docker compose $F pull backend
-          docker compose $F up -d --no-build db backend
-          docker image prune -f
-          docker logout ghcr.io
-          REMOTE
+          for f in mysql backend frontend; do
+            echo "Aplicando k8s/$f.yaml"
+            envsubst '${BACKEND_IMAGE} ${FRONTEND_IMAGE}' < "k8s/$f.yaml" | kubectl apply -f -
+          done
 
-      - name: Smoke test en AWS - /api/health
+      - name: Esperar a que los pods estén listos
         run: |
-          for i in $(seq 1 12); do
-            if ssh -i ~/.ssh/ec2_key "$EC2_USER@$EC2_HOST" "curl -fsS http://localhost:3001/api/health"; then
+          for d in mysql backend frontend; do
+            kubectl -n "$NAMESPACE" rollout status deployment/$d --timeout=300s
+          done
+
+      # El balanceador de AWS tarda unos minutos en recibir dirección y propagar el DNS
+      - name: Pruebas de aceptación contra el balanceador
+        run: |
+          HOST=""
+          for i in $(seq 1 40); do
+            HOST=$(kubectl -n "$NAMESPACE" get svc backend -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+            if [ -n "$HOST" ]; then break; fi
+            echo "Esperando dirección del balanceador ($i/40)"
+            sleep 10
+          done
+          test -n "$HOST" || { echo "El balanceador no recibió dirección"; exit 1; }
+          echo "BACKEND_HOST=$HOST" >> "$GITHUB_ENV"
+          echo "Balanceador del backend: $HOST"
+
+          for i in $(seq 1 30); do
+            if curl -fsS "http://$HOST:3001/api/health" && curl -fsS "http://$HOST:3001/api/productos" > /dev/null; then
               echo ""
-              echo "Backend saludable en AWS (intento $i)"
+              echo "Pruebas de aceptación OK (intento $i)"
               exit 0
             fi
-            echo "Esperando al backend en AWS... ($i/12)"
-            sleep 5
+            echo "Esperando respuesta del balanceador... ($i/30)"
+            sleep 10
           done
-          echo "El backend no respondió a tiempo en AWS"
+          echo "El backend no respondió a través del balanceador"
           exit 1
 
-      # Instala el agente, el cron de métricas, el filtro de errores, las alarmas y el dashboard
-      - name: Configurar CloudWatch
-        run: ssh -i ~/.ssh/ec2_key "$EC2_USER@$EC2_HOST" "bash ~/tienda/monitoring/setup-cloudwatch.sh"
-
-      # Alimenta los widgets "Tiempo de despliegue" y "Cobertura" del dashboard
-      - name: Publicar métricas del pipeline
+      # Alimenta el dashboard "Tienda-DevOps" y crea las alarmas (el nombre del balanceador
+      # es la parte de su dirección anterior al primer guion)
+      - name: Publicar métricas, alarmas y dashboard en CloudWatch
         if: success()
         env:
           COVERAGE: ${{ needs.test.outputs.coverage }}
         run: |
           DURATION=$(( $(date +%s) - START ))
-          ssh -i ~/.ssh/ec2_key "$EC2_USER@$EC2_HOST" "
-            aws cloudwatch put-metric-data --region us-east-1 --namespace Tienda/CICD \
-              --metric-name DeployDurationSeconds --value $DURATION --unit Seconds
-            aws cloudwatch put-metric-data --region us-east-1 --namespace Tienda/CICD \
-              --metric-name TestCoveragePercent --value ${COVERAGE:-0} --unit Percent"
+          aws cloudwatch put-metric-data --namespace Tienda/CICD \
+            --metric-name DeployDurationSeconds --value "$DURATION" --unit Seconds
+          aws cloudwatch put-metric-data --namespace Tienda/CICD \
+            --metric-name TestCoveragePercent --value "${COVERAGE:-0}" --unit Percent
 
-      - name: Mostrar logs si falla
+          LB_NAME="${BACKEND_HOST%%-*}"
+          aws cloudwatch put-metric-alarm --alarm-name tienda-errores-5xx \
+            --namespace AWS/ELB --metric-name HTTPCode_Backend_5XX \
+            --dimensions Name=LoadBalancerName,Value="$LB_NAME" \
+            --statistic Sum --period 300 --evaluation-periods 1 --threshold 5 \
+            --comparison-operator GreaterThanOrEqualToThreshold --treat-missing-data notBreaching
+          aws cloudwatch put-metric-alarm --alarm-name tienda-backend-sin-pods \
+            --namespace ContainerInsights --metric-name service_number_of_running_pods \
+            --dimensions Name=ClusterName,Value="$CLUSTER_NAME" Name=Namespace,Value="$NAMESPACE" Name=Service,Value=backend \
+            --statistic Minimum --period 60 --evaluation-periods 3 --threshold 1 \
+            --comparison-operator LessThanThreshold --treat-missing-data breaching
+
+          # Alarmas de la versión anterior (EC2): se eliminan para que no queden en rojo
+          aws cloudwatch delete-alarms --alarm-names tienda-errores-backend tienda-backend-caido || true
+
+          aws cloudwatch put-dashboard --dashboard-name Tienda-DevOps \
+            --dashboard-body file://monitoring/cloudwatch-dashboard.json
+
+      - name: Mostrar estado del clúster si falla
         if: failure()
         run: |
-          ssh -i ~/.ssh/ec2_key "$EC2_USER@$EC2_HOST" \
-            "cd ~/tienda && docker compose -f docker-compose.yml -f docker-compose.aws.yml logs --tail=100" || true
+          kubectl -n "$NAMESPACE" get pods,svc,hpa -o wide || true
+          kubectl -n "$NAMESPACE" describe pods | tail -n 80 || true
+          kubectl -n "$NAMESPACE" logs deployment/backend --tail=50 || true
 
-      - name: Resumen de trazabilidad (AWS)
+      - name: Resumen de trazabilidad (EKS)
         if: always()
         run: |
           {
-            echo "### Trazabilidad del despliegue en AWS Academy"
+            echo "### Trazabilidad del despliegue en EKS"
+            echo "- Clúster: \`${CLUSTER_NAME}\` (namespace \`${NAMESPACE}\`)"
             echo "- Commit: \`${GITHUB_SHA}\`"
             echo "- Autor: ${GITHUB_ACTOR}"
             echo "- Rama: ${GITHUB_REF_NAME}"
-            echo "- Imagen: \`${IMAGE_NAME}:${GITHUB_SHA}\`"
+            echo "- Imagen backend: \`${BACKEND_IMAGE}\`"
+            echo "- Imagen frontend: \`${FRONTEND_IMAGE}\`"
             echo "- Ejecución: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           } >> "$GITHUB_STEP_SUMMARY"
