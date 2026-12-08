@@ -87,6 +87,7 @@ metadata:
   annotations:
     # Listener HTTP: así el balanceador publica las métricas HTTPCode_Backend_5XX
     service.beta.kubernetes.io/aws-load-balancer-backend-protocol: http
+    service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing
 spec:
   type: LoadBalancer
   selector:
